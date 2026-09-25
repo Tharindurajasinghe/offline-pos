@@ -115,8 +115,16 @@ function printBill80(billData, settings, cart, customerName, grandTotal, totalDi
     <!DOCTYPE html><html><head>
     <meta charset="utf-8"/>
     <title>Bill ${esc(billData.billNumber)}</title>
+    <!-- ── SINGLE-PAGE RECEIPT ──────────────────────────────────────────────
+         Chromium ignores "size: 80mm auto" and falls back to the driver's page
+         length, so a long bill gets chopped into 2-3 pages and a thermal
+         printer auto-cuts at every one of them. Instead the real rendered
+         height is measured just before printing (fitThermalPage below) and
+         written into this <style> tag, so the page is exactly as tall as the
+         bill and there is only ever ONE page / ONE cut.
+         Nothing about the bill contents changes. -->
+    <style id="page-size">@page { size: ${PRINT.paperWidth} auto; margin: 0; }</style>
     <style>
-      @page { size: ${PRINT.paperWidth} auto; margin: 0; }
       html, body { width: 100%; margin: 0; padding: 0; }
       * { box-sizing: border-box; }
       body {
@@ -153,6 +161,11 @@ function printBill80(billData, settings, cart, customerName, grandTotal, totalDi
       .ret-head { text-align: center; font-size: ${PRINT.shopInfo}px; border: 2px solid #000; padding: 4px; margin: 6px 0; letter-spacing: 1px; }
       .count { text-align: left; font-size: ${PRINT.shopInfo}px; margin-top: 8px; }
       .feed { height: ${PRINT.feedBottom}px; }
+      /* never let a row / totals line be split across a cut */
+      tr, td, .kv, .saved, .ws-label, .ret-head, .count, .thanks, .powered, .feed {
+        page-break-inside: avoid; break-inside: avoid;
+      }
+      table, tbody { page-break-inside: auto; break-inside: auto; }
       @media print { body { margin: 0; } * { -webkit-print-color-adjust: exact; color: #000; } }
     </style></head><body>
 
@@ -218,6 +231,32 @@ function printBill80(billData, settings, cart, customerName, grandTotal, totalDi
     <div class="thanks">${esc(settings.bill_thank_you || L.thanks)}</div>
     <div class="powered">Powered by TAR Solutions</div>
     <div class="feed">&nbsp;</div>
+
+    <script>
+      // Measure the finished receipt and turn it into a single page whose
+      // height is exactly the content height, so the printer cuts only once.
+      window.fitThermalPage = function () {
+        try {
+          var PX_PER_MM = 96 / 25.4; // CSS px per mm
+          var b = document.body, d = document.documentElement;
+          // Lay the page out at the REAL paper width first. The preview window
+          // is wider than 80mm, so text wraps differently there and the height
+          // would come out too small (= an extra page at the printer).
+          d.style.width = '${PRINT.paperWidth}';
+          b.style.width = '${PRINT.paperWidth}';
+          void b.offsetHeight; // force reflow
+          var px = Math.max(
+            b.scrollHeight, b.offsetHeight,
+            d.scrollHeight, d.offsetHeight,
+            Math.ceil(b.getBoundingClientRect().bottom)
+          );
+          var mm = Math.ceil(px / PX_PER_MM) + 2; // +2mm rounding safety
+          if (!isFinite(mm) || mm < 40) mm = 200; // sane fallback
+          document.getElementById('page-size').textContent =
+            '@page { size: ${PRINT.paperWidth} ' + mm + 'mm; margin: 0; }';
+        } catch (e) {}
+      };
+    </script>
     </body></html>
   `
 
@@ -358,5 +397,35 @@ function openAndPrint(html, features) {
   win.document.close()
   win.focus()
   win.onafterprint = () => win.close()
-  setTimeout(() => { try { if (!win.closed) win.print() } catch (_) {} }, 400)
+
+  // Wait until the document (and the logo image, which changes the height) is
+  // actually laid out, THEN lock the page to the measured height, THEN print.
+  const ready = () => {
+    try {
+      if (win.document.readyState !== 'complete') return false
+      const imgs = win.document.images
+      for (let i = 0; i < imgs.length; i++) {
+        if (!imgs[i].complete) return false
+      }
+      return true
+    } catch (_) { return true }
+  }
+
+  const fireAndPrint = () => {
+    try {
+      if (win.closed) return
+      if (typeof win.fitThermalPage === 'function') win.fitThermalPage()
+    } catch (_) {}
+    // let the new @page rule relayout before asking for the print dialog
+    setTimeout(() => { try { if (!win.closed) win.print() } catch (_) {} }, 150)
+  }
+
+  let waited = 0
+  const tick = () => {
+    if (win.closed) return
+    if (ready() || waited >= 4000) { fireAndPrint(); return }
+    waited += 100
+    setTimeout(tick, 100)
+  }
+  setTimeout(tick, 250)
 }

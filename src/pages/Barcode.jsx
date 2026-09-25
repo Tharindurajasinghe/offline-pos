@@ -3,25 +3,37 @@ import JsBarcode from 'jsbarcode'
 import { useApp } from '../context/AppContext'
 
 // 6 standard label sizes
+// ── POSITION FIX ── heightMm added: the real sticker height, used so each label
+// occupies EXACTLY one sticker and never runs across the gap onto the next one.
 const LABEL_SIZES = [
-  { label: '1" × 1"  (25 × 25 mm) — Small',        width: 96,  height: 96,  barcodeH: 35, barcodeW: 1.0, fontSize: 9  },
-  { label: '2" × 1"  (50 × 25 mm) — Standard',      width: 190, height: 96,  barcodeH: 45, barcodeW: 1.2, fontSize: 10 },
-  { label: '2" × 1.5" (50 × 38 mm) — Medium',       width: 190, height: 144, barcodeH: 55, barcodeW: 1.4, fontSize: 11 },
-  { label: '3" × 1"  (76 × 25 mm) — Wide Narrow',   width: 288, height: 96,  barcodeH: 45, barcodeW: 1.8, fontSize: 10 },
-  { label: '3" × 2"  (76 × 50 mm) — Large',         width: 288, height: 192, barcodeH: 65, barcodeW: 2.0, fontSize: 12 },
-  { label: '4" × 3"  (100 × 75 mm) — Extra Large',  width: 384, height: 288, barcodeH: 90, barcodeW: 2.5, fontSize: 13 },
+  { label: '1" × 1"  (25 × 25 mm) — Small',        width: 96,  height: 96,  barcodeH: 35, barcodeW: 1.0, fontSize: 9,  widthMm: 25,  heightMm: 25 },
+  { label: '2" × 1"  (50 × 25 mm) — Standard',      width: 190, height: 96,  barcodeH: 45, barcodeW: 1.2, fontSize: 10, widthMm: 50,  heightMm: 25 },
+  { label: '2" × 1.5" (50 × 38 mm) — Medium',       width: 190, height: 144, barcodeH: 55, barcodeW: 1.4, fontSize: 11, widthMm: 50,  heightMm: 38 },
+  { label: '3" × 1"  (76 × 25 mm) — Wide Narrow',   width: 288, height: 96,  barcodeH: 45, barcodeW: 1.8, fontSize: 10, widthMm: 76,  heightMm: 25 },
+  { label: '3" × 2"  (76 × 50 mm) — Large',         width: 288, height: 192, barcodeH: 65, barcodeW: 2.0, fontSize: 12, widthMm: 76,  heightMm: 50 },
+  { label: '4" × 3"  (100 × 75 mm) — Extra Large',  width: 384, height: 288, barcodeH: 90, barcodeW: 2.5, fontSize: 13, widthMm: 100, heightMm: 75 },
 ]
+
+// PNG is rendered at 203 DPI — the native resolution of thermal label printers,
+// so the downloaded image is pixel-exact for the sticker and stays sharp.
+// High-resolution export. 600 DPI (≈3× a 203 DPI thermal printer) keeps the
+// bars perfectly crisp when the label software scales the image to the sticker.
+const PNG_DPI = 600
+const mmToPx = (mm) => Math.round(mm / 25.4 * PNG_DPI)
+// Share of the label height given to the bars. The rest carries the two
+// columns of large text (number/price on the left, shop/item on the right).
+const BARCODE_HEIGHT_SHARE = 0.52
 
 export default function Barcode() {
   const { formatCurrency } = useApp()
   const [products, setProducts] = useState([])
   const [selected, setSelected] = useState(null)
-  const [quantity, setQuantity] = useState(1)
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
   const [sizeIndex, setSizeIndex] = useState(1) // default: 2"×1" Standard
   const [shopName, setShopName] = useState('')
-  const [printing, setPrinting] = useState(false)   // ── FIX ── guards double-print (Enter key)
+  const [downloading, setDownloading] = useState(false)   // guards double-clicks while the PNG is generated
+  const [exporting, setExporting] = useState(false)       // guards double-clicks on the CSV export
   const barcodeRef = useRef(null)
 
   useEffect(() => { loadProducts() }, [])
@@ -70,176 +82,154 @@ export default function Barcode() {
     p.variant_name.toLowerCase().includes(search.toLowerCase())
   )
 
-  // ── FIX ── Render the barcode to SVG markup HERE, using the bundled jsbarcode
-  // library we already import. The popup then needs NO <script> and NO CDN —
-  // which means barcodes also render correctly with no internet connection.
-  const buildBarcodeSVG = (value, size) => {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-    // jsbarcode needs the node in the document to measure text
-    svg.style.position = 'absolute'
-    svg.style.left = '-9999px'
-    document.body.appendChild(svg)
-    try {
-      JsBarcode(svg, value, {
-        format: 'CODE128',
-        width: size.barcodeW,
-        height: size.barcodeH,
-        displayValue: true,
-        fontSize: size.fontSize,
-        margin: 2,
-        textMargin: 2
-      })
-      svg.removeAttribute('width')
-      svg.removeAttribute('height')
-      svg.removeAttribute('style')
-      svg.setAttribute('style', 'width:100%;height:auto;display:block;')
-      return svg.outerHTML
-    } catch (e) {
-      console.error('Barcode render error:', e)
-      return ''
-    } finally {
-      document.body.removeChild(svg)
-    }
-  }
-
-  // Download the selected barcode as a standalone PNG file.
-  // Uses the same bundled JsBarcode library, so it works fully offline in Electron.
-  const handleDownloadPNG = () => {
+  // ── PNG DOWNLOAD ──
+  // Draw the whole label (shop name, code, barcode, variant, price) onto a
+  // canvas at 203 DPI and save it as a PNG. Replaces printing: the shop can
+  // send this image straight to their label printer / design tool.
+  const handleDownload = async () => {
     if (!selected) return
-
-    const size = LABEL_SIZES[sizeIndex]
-    const canvas = document.createElement('canvas')
-    const scale = 4
-
-    // Create the barcode directly on a high-resolution canvas.
-    // This avoids browser print scaling/rotation completely.
-    const barcodeHeight = Math.max(Math.round(size.barcodeH * scale), 80)
-    const barcodeWidth = Math.max(Math.round(size.width * scale * 0.8), 400)
-
-    canvas.width = barcodeWidth
-    canvas.height = barcodeHeight + Math.round((size.fontSize + 12) * scale)
-
+    if (downloading) return
+    setDownloading(true)
     try {
-      JsBarcode(canvas, selected.barcode, {
+      const size = LABEL_SIZES[sizeIndex]
+      const W = mmToPx(size.widthMm)
+      const H = mmToPx(size.heightMm)
+
+      // ── LAYOUT ──
+      // Barcode across the top at full width, then TWO COLUMNS of large text:
+      //   left  : barcode number   /  price
+      //   right : shop name        /  item (product) name
+      const pad = Math.round(H * 0.035)
+      const barcodeBoxH = Math.round(H * BARCODE_HEIGHT_SHARE)
+      const textBoxH = H - barcodeBoxH - pad * 2
+      const textRowH = textBoxH / 2                     // two text rows
+      // Large text, as in the reference layout
+      const fText = Math.max(10, Math.floor(textRowH * 0.86))
+
+      // 1) render the bars only (the number is drawn as our own text below, so
+      // the bars get the full band). Two passes: measure the module count, then
+      // pick a module width that fills the label width.
+      const boxW = W - pad * 2
+      const probe = document.createElement('canvas')
+      JsBarcode(probe, selected.barcode, {
+        format: 'CODE128', width: 1, height: 10, displayValue: false, margin: 0
+      })
+      const moduleCount = probe.width || 1
+      // CODE128 needs a QUIET ZONE of >=10 blank modules each side or scanners
+      // fail to read it. Reserve that space when sizing the module width.
+      const QUIET_MODULES = 10
+      const moduleW = Math.max(1, Math.floor(boxW / (moduleCount + QUIET_MODULES * 2)))
+
+      const bcCanvas = document.createElement('canvas')
+      JsBarcode(bcCanvas, selected.barcode, {
         format: 'CODE128',
-        width: size.barcodeW * scale,
-        height: size.barcodeH * scale,
-        displayValue: true,
-        fontSize: size.fontSize * scale,
-        margin: 2 * scale,
-        textMargin: 2 * scale
+        width: moduleW,
+        height: barcodeBoxH,
+        displayValue: false,
+        margin: moduleW * QUIET_MODULES
       })
 
+      // 2) compose the label
+      const canvas = document.createElement('canvas')
+      canvas.width = W
+      canvas.height = H
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = '#fff'
+      ctx.fillRect(0, 0, W, H)
+      ctx.fillStyle = '#000'
+      ctx.textBaseline = 'top'
+
+      // ── BARCODE ── full width, top band. Scaling the width uniformly keeps
+      // every bar's ratio correct, so the code stays valid.
+      ctx.drawImage(bcCanvas, pad, pad, boxW, barcodeBoxH)
+
+      // ── TEXT ── two columns under the bars
+      const rowY1 = pad + barcodeBoxH
+      const rowY2 = rowY1 + textRowH
+      const colW = boxW / 2 - Math.round(pad * 0.5)     // keep the columns apart
+
+      ctx.font = `${fText}px Arial`
+
+      // left column — barcode number, then price
+      ctx.textAlign = 'left'
+      ctx.fillText(selected.barcode, pad, rowY1, colW)
+      ctx.fillText(`Rs. ${parseFloat(selected.selling_price).toFixed(2)}`, pad, rowY2, colW)
+
+      // right column — shop name, then item (product) name
+      ctx.textAlign = 'right'
+      if (shopName) ctx.fillText(shopName, W - pad, rowY1, colW)
+      ctx.fillText(selected.product_name, W - pad, rowY2, colW)
+
+      // 3) save as PNG
+      const safe = (s) => String(s || '').replace(/[^a-z0-9._-]+/gi, '_').slice(0, 40)
+      const filename = `${safe(selected.product_code)}_${safe(selected.variant_name)}_${selected.barcode}.png`
       canvas.toBlob((blob) => {
-        if (!blob) {
-          console.error('Could not create barcode PNG')
-          return
-        }
-
+        if (!blob) { setDownloading(false); return }
         const url = URL.createObjectURL(blob)
-        const link = document.createElement('a')
-        link.href = url
-        link.download = `barcode-${selected.barcode}.png`
-        document.body.appendChild(link)
-        link.click()
-        document.body.removeChild(link)
-
+        const a = document.createElement('a')
+        a.href = url
+        a.download = filename
+        document.body.appendChild(a)
+        a.click()
+        document.body.removeChild(a)
         setTimeout(() => URL.revokeObjectURL(url), 1000)
+        setDownloading(false)
       }, 'image/png')
     } catch (e) {
-      console.error('Barcode PNG export error:', e)
+      console.error('Download error:', e)
+      setDownloading(false)
     }
   }
 
-  const handlePrint = () => {
-    if (!selected) return
-    if (printing) return          // ── FIX ── ignore repeat Enter presses
-    setPrinting(true)
+  // ── CSV EXPORT ──
+  // Barcode-label software (Bartender, NiceLabel, LabelJoy etc.) imports a
+  // spreadsheet/CSV where EACH COLUMN becomes a variable, referenced in the
+  // label template as {COLUMNNAME}. Headers are therefore capitalised and
+  // space-free so they can be used directly: {SHOP} {PRODUCT} {CODE}
+  // {VARIANT} {BARCODE} {PRICE}.
+  const handleDownloadCSV = () => {
+    if (exporting) return
+    setExporting(true)
+    try {
+      // Export every product currently listed (respects the search filter),
+      // so a whole batch of labels can be printed in one run.
+      const rows = filtered.length > 0 ? filtered : products
+      if (rows.length === 0) { setExporting(false); return }
 
-    const size = LABEL_SIZES[sizeIndex]
-
-    // ── FIX ── Build the SVG once, reuse for every label
-    const barcodeSVG = buildBarcodeSVG(selected.barcode, size)
-
-    const labels = Array.from({ length: quantity }, () => `
-      <div style="
-        display: inline-block;
-        border: 1px solid #ccc;
-        padding: 6px;
-        margin: 4px;
-        text-align: center;
-        width: ${size.width}px;
-        box-sizing: border-box;
-        font-family: monospace;
-        overflow: hidden;
-      ">
-        ${shopName ? `<div style="font-size: ${size.fontSize - 1}px; color: #555; margin-bottom: 2px;">${shopName}</div>` : ''}
-        <div style="font-size: ${size.fontSize}px; font-weight: bold; margin-bottom: 2px;">${selected.product_code}</div>
-        ${barcodeSVG}
-        <div style="font-size: ${size.fontSize - 1}px; margin-top: 2px;">${selected.variant_name}</div>
-        <div style="font-size: ${size.fontSize + 1}px; font-weight: bold;">Rs. ${parseFloat(selected.selling_price).toFixed(2)}</div>
-      </div>
-    `).join('')
-
-    // ── FIX ── No CDN <script>, no window.onload, no self-print, no self-close.
-    // The old code printed AND closed from inside the popup at 500ms while the
-    // parent printed the SAME window again at 800ms. Closing a window during an
-    // active print job crashed the shared renderer process — and because
-    // same-origin popups share the process with the main window, the main app
-    // went white and needed a manual reload. Print once, close only on afterprint.
-    const html = `
-      <!DOCTYPE html><html><head>
-      <title>Barcode Labels</title>
-      <style>
-        body { margin: 8px; }
-        @media print { body { margin: 0; } }
-      </style>
-      </head><body>
-      ${labels}
-      <script>
-        window.onload = () => {
-          for (let i = 0; i < ${quantity}; i++) {
-            JsBarcode('#bc' + i, '${selected.barcode}', {
-              format: 'CODE128',
-              width: ${size.barcodeW},
-              height: ${size.barcodeH},
-              displayValue: true,
-              fontSize: ${size.fontSize},
-              margin: 2,
-              textMargin: 2
-            })
-            const svg = document.getElementById('bc' + i)
-            if (svg) {
-              svg.removeAttribute('width')
-              svg.removeAttribute('height')
-              svg.style.width = '100%'
-              svg.style.height = 'auto'
-            }
-          }
-          setTimeout(() => { window.print(); window.close() }, 500)
-        }
-      </script>
-      </body></html>
-    `
-
-    const win = window.open('', '_blank', 'width=600,height=400')
-    if (!win) { setPrinting(false); return }
-
-    win.document.write(html)
-    win.document.close()
-
-    // ── FIX ── Single print call, and guard against the window already being gone
-    setTimeout(() => {
-      try {
-        if (!win.closed) {
-          win.focus()
-          win.print()
-        }
-      } catch (e) {
-        console.error('Print error:', e)
+      // Quote a field for CSV (escape embedded quotes, wrap if needed)
+      const q = (val) => {
+        const s = String(val ?? '')
+        return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s
       }
-      setPrinting(false)
-    }, 300)
+
+      const headers = ['SHOP', 'PRODUCT', 'CODE', 'VARIANT', 'BARCODE', 'PRICE']
+      const lines = [headers.join(',')]
+      for (const p of rows) {
+        lines.push([
+          q(shopName),
+          q(p.product_name),
+          q(p.product_code),
+          q(p.variant_name),
+          q(p.barcode),
+          q(parseFloat(p.selling_price).toFixed(2))   // plain number, no "Rs."
+        ].join(','))
+      }
+
+      // BOM so Excel opens UTF-8 (Sinhala names) correctly
+      const csv = '\uFEFF' + lines.join('\r\n') + '\r\n'
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = 'barcodes.csv'
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (e) {
+      console.error('CSV export error:', e)
+    }
+    setExporting(false)
   }
 
   const size = LABEL_SIZES[sizeIndex]
@@ -349,20 +339,6 @@ export default function Barcode() {
                 </select>
               </div>
 
-              {/* Quantity */}
-              <div className="form-group">
-                <label className="form-label">Number of Labels to Print</label>
-                <input
-                  className="input"
-                  type="number"
-                  min="1"
-                  max="100"
-                  value={quantity}
-                  onChange={e => setQuantity(parseInt(e.target.value) || 1)}
-                  style={{ maxWidth: '120px' }}
-                />
-              </div>
-
               {/* Product info */}
               <div style={styles.infoBox}>
                 <div style={styles.infoRow}>
@@ -391,20 +367,26 @@ export default function Barcode() {
 
               <button
                 className="btn btn-primary btn-block btn-lg"
-                onClick={handlePrint}
-                disabled={printing}
+                onClick={handleDownload}
+                disabled={downloading}
                 style={{ marginTop: '16px' }}
               >
-                {printing ? 'Printing...' : `🖨️ Print ${quantity} Label${quantity !== 1 ? 's' : ''}`}
+                {downloading ? 'Preparing...' : '⬇️ Download Barcode (PNG)'}
               </button>
 
+              {/* ── CSV EXPORT ── for barcode-label printing software */}
               <button
-                className="btn btn-block btn-lg"
-                onClick={handleDownloadPNG}
+                className="btn btn-outline btn-block"
+                onClick={handleDownloadCSV}
+                disabled={exporting}
                 style={{ marginTop: '10px' }}
               >
-                🖼️ Download Barcode PNG
+                {exporting ? 'Preparing...' : '📄 Download CSV (for label software)'}
               </button>
+              <p className="form-hint" style={{ marginTop: '6px' }}>
+                Exports the listed products as a spreadsheet. In your label software use
+                the column names as variables: {'{SHOP}'} {'{PRODUCT}'} {'{CODE}'} {'{VARIANT}'} {'{BARCODE}'} {'{PRICE}'}
+              </p>
             </div>
           )}
         </div>
