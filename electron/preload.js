@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld('api', {
   findByBarcode: (barcode) => ipcRenderer.invoke('product:findByBarcode', barcode),   // ── EXACT BARCODE ──
   generateScaleBarcodes: () => ipcRenderer.invoke('product:generateScaleBarcodes'),   // ── SCALE BARCODE ──
   getNextBarcodes: (count) => ipcRenderer.invoke('product:getNextBarcodes', count),   // ── SHORT BARCODES ──
+  lookupBarcode: (barcode) => ipcRenderer.invoke('product:lookupBarcode', barcode),   // ADMIN BARCODE CLEANUP
+  purgeBarcode: (barcode) => ipcRenderer.invoke('product:purgeBarcode', barcode),     // ADMIN BARCODE CLEANUP
   exportPluFile: () => ipcRenderer.invoke('product:exportPluFile'),                    // ── SCALE PLU ──
   addProduct: (data) => ipcRenderer.invoke('product:add', data),
   updateProduct: (data) => ipcRenderer.invoke('product:update', data),

@@ -29,6 +29,8 @@ class ProductIPC {
     ipcMain.handle('product:generateScaleBarcodes', () => ProductIPC.generateScaleBarcodes(db))
     // ── SHORT BARCODES ── next free 6-digit codes for the product form
     ipcMain.handle('product:getNextBarcodes', (_, count) => ProductIPC.getNextBarcodes(db, count))
+    ipcMain.handle('product:lookupBarcode', (_, barcode) => ProductIPC.lookupBarcode(db, barcode))
+    ipcMain.handle('product:purgeBarcode', (_, barcode) => ProductIPC.purgeBarcode(db, barcode))
     ipcMain.handle('product:getExpiry', (_, variantId) => ProductIPC.getExpiry(db, variantId))
     ipcMain.handle('product:addExpiry', (_, data) => ProductIPC.addExpiry(db, data))
     ipcMain.handle('product:updateExpiry', (_, data) => ProductIPC.updateExpiry(db, data))
@@ -328,6 +330,75 @@ class ProductIPC {
       // reserving its codes). Rows are kept (inactive) so old bills still resolve.
       db.prepare('UPDATE variants SET is_active = 0, barcode = NULL WHERE product_id = ?').run(id)
       return { success: true }
+    } catch (err) {
+      return { success: false, message: err.message }
+    }
+  }
+
+  // ── ADMIN: STUCK BARCODE CLEANUP ──
+  // Variants/products deleted in older versions kept their barcode (rows are
+  // only soft-deleted so old bills still resolve) and, because variants.barcode
+  // is UNIQUE, that barcode could never be used again. These two functions let
+  // an admin find such a barcode and release it.
+  //
+  // lookupBarcode: lists every variant row holding this barcode and says whether
+  //   it is LIVE (shown in the Store page - must not be released here) or
+  //   DELETED (hidden - safe to release).
+  static lookupBarcode(db, barcode) {
+    try {
+      const code = String(barcode ?? '').trim()
+      if (!code) return { success: false, message: 'Enter a barcode' }
+      const rows = db.prepare(`
+        SELECT v.id AS variant_id, v.name AS variant_name, v.barcode,
+               v.is_active AS variant_active,
+               p.id AS product_id, p.name AS product_name, p.product_code,
+               p.is_active AS product_active
+        FROM variants v
+        JOIN products p ON p.id = v.product_id
+        WHERE TRIM(v.barcode) = ?
+      `).all(code)
+      const data = rows.map(r => ({
+        variantId: r.variant_id,
+        productName: r.product_name,
+        productCode: r.product_code,
+        variantName: r.variant_name,
+        barcode: r.barcode,
+        live: r.variant_active === 1 && r.product_active === 1
+      }))
+      return { success: true, data }
+    } catch (err) {
+      return { success: false, message: err.message }
+    }
+  }
+
+  // purgeBarcode: permanently clears the barcode from DELETED variants only.
+  //   The variant row itself is kept (old bills reference it) but it no longer
+  //   holds the barcode, so the barcode is free for a new product. A barcode
+  //   that belongs to a live product is refused - delete that product/variant
+  //   from the Store page first.
+  static purgeBarcode(db, barcode) {
+    try {
+      const code = String(barcode ?? '').trim()
+      if (!code) return { success: false, message: 'Enter a barcode' }
+      const live = db.prepare(`
+        SELECT p.name AS product_name, v.name AS variant_name
+        FROM variants v JOIN products p ON p.id = v.product_id
+        WHERE TRIM(v.barcode) = ? AND v.is_active = 1 AND p.is_active = 1
+      `).get(code)
+      if (live) {
+        return {
+          success: false,
+          message: `This barcode belongs to a live product (${live.product_name} - ${live.variant_name}). ` +
+                   'Delete that product or variant from the Store page first.'
+        }
+      }
+      const res = db.prepare(`
+        UPDATE variants SET barcode = NULL
+        WHERE TRIM(barcode) = ?
+          AND (is_active = 0 OR product_id IN (SELECT id FROM products WHERE is_active = 0))
+      `).run(code)
+      if (res.changes === 0) return { success: false, message: 'Barcode not found in the database' }
+      return { success: true, message: `Barcode ${code} deleted permanently. You can use it again.`, removed: res.changes }
     } catch (err) {
       return { success: false, message: err.message }
     }

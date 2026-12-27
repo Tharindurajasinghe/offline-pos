@@ -350,6 +350,38 @@ export default function AdminSettings() {
   const [backupBusy, setBackupBusy] = useState(false)
   const [backupMsg, setBackupMsg] = useState('')
 
+  // ── BARCODE CLEANUP ── release barcodes stuck on deleted products/variants
+  const [bcInput, setBcInput] = useState('')
+  const [bcResult, setBcResult] = useState(null)   // { code, rows } after a lookup
+  const [bcMsg, setBcMsg] = useState('')
+  const [bcBusy, setBcBusy] = useState(false)
+
+  const handleBcLookup = async () => {
+    const code = bcInput.trim()
+    setBcMsg(''); setBcResult(null)
+    if (!code) { setBcMsg('❌ Enter a barcode'); return }
+    setBcBusy(true)
+    const r = await window.api.lookupBarcode(code)
+    setBcBusy(false)
+    if (!r.success) { setBcMsg('❌ ' + r.message); return }
+    setBcResult({ code, rows: r.data })
+    if (r.data.length === 0) setBcMsg('ℹ️ This barcode is not in the database. It is free to use.')
+  }
+
+  const handleBcDelete = async () => {
+    if (!bcResult) return
+    if (!window.confirm(`Permanently delete barcode ${bcResult.code} from the database?\n\nThis cannot be undone.`)) return
+    setBcBusy(true)
+    const r = await window.api.purgeBarcode(bcResult.code)
+    setBcBusy(false)
+    if (r.success) {
+      setBcMsg('✅ ' + r.message)
+      setBcResult(null); setBcInput('')
+    } else {
+      setBcMsg('❌ ' + r.message)
+    }
+  }
+
   useEffect(() => {
     (async () => {
       const r = await window.api.getBackupStatus?.()
@@ -450,10 +482,11 @@ export default function AdminSettings() {
     { id: 'bill',   label: '🧾 Bill Settings' },
     { id: 'system', label: '⚙️ System' },
     { id: 'users',  label: '👥 Users' },
-    { id: 'backup', label: '💾 Backup' }
+    { id: 'backup', label: '💾 Backup' },
+    { id: 'barcode', label: '🏷️ Barcode Cleanup' }
   ]
 
-  const showSaveButton = tab !== 'backup' && tab !== 'users'
+  const showSaveButton = tab !== 'backup' && tab !== 'users' && tab !== 'barcode'
 
   return (
     <div className="page-content">
@@ -544,7 +577,7 @@ export default function AdminSettings() {
         {/* ── Bill Settings ── */}
         {tab === 'bill' && (
           <div style={styles.section}>
-             {/* ── BILL LANGUAGE ── */}
+            {/* ── BILL LANGUAGE ── */}
             <div className="form-group">
               <label className="form-label">Bill Print Language</label>
               <select
@@ -761,6 +794,73 @@ export default function AdminSettings() {
                   📂 Restore from Backup
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* ── Barcode Cleanup Tab ── */}
+        {tab === 'barcode' && (
+          <div style={styles.section}>
+            <div style={{ ...styles.backupCard, flexDirection: 'column', alignItems: 'stretch' }}>
+              <h3 style={{ fontSize: '15px', fontWeight: '600', marginBottom: '4px' }}>
+                🏷️ Delete a barcode from the database
+              </h3>
+              <p style={{ fontSize: '13px', color: '#6b7280', marginBottom: '12px' }}>
+                If you deleted a product or variant earlier and the system still says
+                "barcode already exists" when you add it again, enter that barcode here
+                and delete it permanently.
+              </p>
+
+              <label className="form-label">Barcode</label>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <input
+                  className="input"
+                  style={{ flex: 1, maxWidth: '320px' }}
+                  placeholder="Enter or scan barcode"
+                  value={bcInput}
+                  onChange={e => { setBcInput(e.target.value); setBcResult(null); setBcMsg('') }}
+                  onKeyDown={e => { if (e.key === 'Enter') handleBcLookup() }}
+                />
+                <button className="btn btn-primary" onClick={handleBcLookup} disabled={bcBusy}>
+                  🔍 Find
+                </button>
+              </div>
+
+              {bcMsg && (
+                <div className={bcMsg.startsWith('❌') ? 'alert alert-error' : 'alert alert-success'}
+                     style={{ marginTop: '12px' }}>
+                  {bcMsg}
+                </div>
+              )}
+
+              {bcResult && bcResult.rows.length > 0 && (
+                <div style={{ marginTop: '14px' }}>
+                  {bcResult.rows.map(r => (
+                    <div key={r.variantId} style={{
+                      border: '1px solid ' + (r.live ? '#bbf7d0' : '#fca5a5'),
+                      background: r.live ? '#f0fdf4' : '#fef2f2',
+                      borderRadius: '8px', padding: '10px 14px', marginBottom: '8px', fontSize: '14px'
+                    }}>
+                      <div style={{ fontWeight: 600 }}>
+                        {r.productName} — {r.variantName}
+                        <span style={{ fontWeight: 400, color: '#6b7280' }}> ({r.productCode})</span>
+                      </div>
+                      <div style={{ fontSize: '12px', marginTop: '2px', color: r.live ? '#166534' : '#991b1b' }}>
+                        {r.live
+                          ? '✅ Live product (visible in Store page) — cannot be deleted here. Delete the product/variant from the Store page first.'
+                          : '🗑️ Deleted product/variant (not shown in Store page) — barcode is stuck in the database.'}
+                      </div>
+                    </div>
+                  ))}
+
+                  {bcResult.rows.some(r => !r.live) && !bcResult.rows.some(r => r.live) && (
+                    <button className="btn btn-danger" style={{ marginTop: '6px' }}
+                            onClick={handleBcDelete} disabled={bcBusy}>
+                      🗑️ Delete barcode permanently
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         )}
