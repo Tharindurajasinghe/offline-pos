@@ -21,7 +21,7 @@ import CustomerBillModal from '../components/CustomerBillModal'
 
 export default function Billing() {
   const { user } = useAuth()
-  const { formatCurrency, refreshTodayTotal, refreshAlerts, todayTotal } = useApp()
+  const { formatCurrency, refreshTodayTotal, refreshAlerts } = useApp()
   const navigate = useNavigate()
 
   // Search
@@ -819,14 +819,6 @@ async function handleEndDay() {
 
           {/* Success */}
           {successMsg && <div className="alert alert-success">{successMsg}</div>}
-
-          {/* Today sell */}
-          <div style={styles.todayBar}>
-            <div>
-              <div style={{ fontSize: '12px', color: '#6b7280' }}>Up to Now Sell:</div>
-              <div style={styles.todayAmount}>{formatCurrency(todayTotal)}</div>
-            </div>
-          </div>
 
           {/* Buttons */}
           <div style={{ display: 'flex', gap: '10px' }}>

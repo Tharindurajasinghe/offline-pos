@@ -914,7 +914,7 @@ export default function Inventory() {
             <label className="form-label">Search</label>
             <input
               className="input"
-              placeholder="Search by ID, Name, or Variant..."
+              placeholder="Search by ID, Name, Variant, or Barcode..."
               value={search}
               onChange={e => setSearch(e.target.value)}
             />

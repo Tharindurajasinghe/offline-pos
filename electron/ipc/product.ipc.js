@@ -61,9 +61,9 @@ class ProductIPC {
         params.push(filters.categoryId)
       }
       if (filters.search) {
-        query += ' AND (p.name LIKE ? OR p.product_code LIKE ? OR v.name LIKE ?)'
-        const s = `%${filters.search}%`
-        params.push(s, s, s)
+        query += ' AND (p.name LIKE ? OR p.product_code LIKE ? OR v.name LIKE ? OR v.barcode LIKE ?)'
+        const s = `%${filters.search.trim()}%`
+        params.push(s, s, s, s)
       }
       if (filters.lowStock) {
         query += ' AND v.stock <= v.low_stock_threshold'
