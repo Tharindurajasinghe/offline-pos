@@ -85,6 +85,12 @@ class ProductIPC {
       if (!query || !query.trim()) return { success: true, data: [] }
 
       const q = query.trim()
+      // ── PRODUCT + VARIANT NAME SEARCH ── ADDED on top of the original matching.
+      // When several words are typed (e.g. "soap 100g"), every word must appear
+      // somewhere in "product name + variant name", in any order. The original
+      // conditions below are unchanged, so nothing that matched before is lost.
+      const words = q.split(/\s+/).filter(Boolean).slice(0, 6)
+      const wordSql = words.map(() => "((p.name || ' ' || v.name) LIKE ?)").join(' AND ')
       const rows = db.prepare(`
         SELECT
           p.id, p.product_code, p.name as product_name,
@@ -99,11 +105,12 @@ class ProductIPC {
             p.product_code = ? OR
             p.name LIKE ? OR
             v.name LIKE ? OR
-            v.barcode = ?
+            v.barcode = ? OR
+            (${wordSql})
           )
         ORDER BY p.product_code ASC, v.name ASC
         LIMIT 20
-      `).all(q, `%${q}%`, `%${q}%`, q)
+      `).all(q, `%${q}%`, `%${q}%`, q, ...words.map(w => `%${w}%`))
 
       return { success: true, data: rows }
     } catch (err) {
