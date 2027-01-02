@@ -5,6 +5,12 @@
 const PRINT = {
   paperWidth:  '80mm',
   sidePadding: '1mm',
+  // ── RIGHT-EDGE CLIPPING FIX ── the 80mm paper's printable width is only about
+  // 72mm (driver paper "80(72.1)"), so the last ~4-7mm on the right is never
+  // printed. This extra right padding keeps the prices inside the printable
+  // area. If digits are still cut off raise it (e.g. '9.5mm'); if there is too
+  // much empty space on the right lower it (e.g. '6mm').
+  rightPadding: '8.5mm',
   feedBottom:   90,
   logoWidth:   200,
   shopName:     25,
@@ -140,7 +146,7 @@ function printBill80(billData, settings, cart, customerName, grandTotal, totalDi
       * { box-sizing: border-box; }
       body {
         font-family: monospace;
-        padding: 2mm ${PRINT.sidePadding} 0 ${PRINT.sidePadding};
+        padding: 2mm ${PRINT.rightPadding} 0 ${PRINT.sidePadding};
         font-size: ${PRINT.bodyText}px; font-weight: bold; color: #000; line-height: 1.25;
         overflow-x: hidden;
       }
