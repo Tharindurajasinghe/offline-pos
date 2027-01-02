@@ -52,6 +52,7 @@ export default function Billing() {
   const [clock, setClock] = useState(DateTime.getLiveClock())
   const [showCustomerBill, setShowCustomerBill] = useState(false)
   const [showOrderModal, setShowOrderModal] = useState(false)   // ── ORDERS ──
+  const [showQuickAdd, setShowQuickAdd] = useState(false)       // ── QUICK ADD ──
 
   const searchRef = useRef(null)
   const cartAreaRef = useRef(null)          // ── CART AUTO-SCROLL ──
@@ -820,6 +821,12 @@ async function handleEndDay() {
           {/* Success */}
           {successMsg && <div className="alert alert-success">{successMsg}</div>}
 
+          {/* ── QUICK ADD ── add a product that is not in stock yet */}
+          <button className="btn btn-primary btn-block" style={{ marginBottom: '10px' }}
+                  onClick={() => setShowQuickAdd(true)}>
+            ⚡ Quick Add
+          </button>
+
           {/* Buttons */}
           <div style={{ display: 'flex', gap: '10px' }}>
             <button className="btn btn-info btn-block" onClick={() => setShowTodaySales(true)}>
@@ -1219,6 +1226,18 @@ async function handleEndDay() {
 
       {showTodaySales && <TodaySalesModal onClose={() => setShowTodaySales(false)} />}
 
+      {/* ── QUICK ADD ── on success the new product opens in the normal qty panel,
+          so the cashier types the qty and presses Enter to put it in the cart. */}
+      {showQuickAdd && (
+        <QuickAddModal
+          onClose={() => { setShowQuickAdd(false); focusSearch() }}
+          onAdded={(row) => {
+            setShowQuickAdd(false)
+            showInRightPanel(row, [row])
+          }}
+        />
+      )}
+
       {showCustomerBill && (
   <CustomerBillModal
     cart={cart}
@@ -1274,6 +1293,111 @@ async function handleEndDay() {
 }
 
 // ── ORDERS ── Modal: customer name, tel, delivery date+time, optional message
+// ── QUICK ADD ── small window to create a product that is not in stock yet.
+// Required: name, buying price, selling (your) price, unit. Optional: barcode.
+// The product is saved under the "QUICK ADDED" category, variant "Standard",
+// stock 100 (done in the backend), then handed back to the billing screen.
+const QUICK_UNITS = ['unit', 'items', 'kg', 'liter', 'meter', 'g', 'ml', 'pcs']
+
+function QuickAddModal({ onClose, onAdded }) {
+  const [name, setName] = useState('')
+  const [buyingPrice, setBuyingPrice] = useState('')
+  const [sellingPrice, setSellingPrice] = useState('')
+  const [unit, setUnit] = useState('unit')
+  const [barcode, setBarcode] = useState('')
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const fieldRefs = useRef([])   // name, buying, selling, unit, barcode
+
+  const handleAdd = async () => {
+    if (saving) return
+    setError('')
+    if (!name.trim()) { setError('Product name is required'); return }
+    const buy = parseFloat(buyingPrice)
+    const sell = parseFloat(sellingPrice)
+    if (!isFinite(buy) || buy < 0) { setError('Enter a valid buying price'); return }
+    if (!isFinite(sell) || sell <= 0) { setError('Enter a valid selling price'); return }
+    if (!window.api?.quickAddProduct) {
+      setError('Quick Add is not available yet. Please restart the app.'); return
+    }
+    setSaving(true)
+    const result = await window.api.quickAddProduct({
+      name: name.trim(), buyingPrice: buy, sellingPrice: sell, unit, barcode: barcode.trim()
+    })
+    setSaving(false)
+    if (result.success) onAdded(result.data)
+    else setError(result.message || 'Could not add product')
+  }
+
+  // Enter moves to the next field; Enter on the last field (barcode) presses Add.
+  const onEnterNext = (i) => (e) => {
+    if (e.key !== 'Enter') return
+    e.preventDefault()
+    const next = fieldRefs.current[i + 1]
+    if (next) { next.focus(); if (next.select) next.select() }
+    else handleAdd()
+  }
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal modal-sm" onClick={e => e.stopPropagation()}>
+        <div className="modal-header">
+          <h2>⚡ Quick Add Product</h2>
+          <button className="modal-close" onClick={onClose}>✕</button>
+        </div>
+        <div className="modal-body">
+          <div className="form-group">
+            <label className="form-label">Product Name *</label>
+            <input className="input" value={name} autoFocus ref={el => fieldRefs.current[0] = el} onKeyDown={onEnterNext(0)}
+              onChange={e => setName(e.target.value)} placeholder="Product name" />
+          </div>
+
+          <div style={{ display: 'flex', gap: '12px' }}>
+            <div className="form-group" style={{ flex: 1 }}>
+              <label className="form-label">Buying Price *</label>
+              <input className="input" type="number" min="0" step="0.01" value={buyingPrice}
+                ref={el => fieldRefs.current[1] = el} onKeyDown={onEnterNext(1)} onChange={e => setBuyingPrice(e.target.value)} placeholder="0.00" />
+            </div>
+            <div className="form-group" style={{ flex: 1 }}>
+              <label className="form-label">Selling Price (Your Price) *</label>
+              <input className="input" type="number" min="0" step="0.01" value={sellingPrice}
+                ref={el => fieldRefs.current[2] = el} onKeyDown={onEnterNext(2)} onChange={e => setSellingPrice(e.target.value)} placeholder="0.00" />
+            </div>
+          </div>
+
+          <div className="form-group">
+            <label className="form-label">Unit *</label>
+            <select className="input" value={unit} onChange={e => setUnit(e.target.value)}
+              ref={el => fieldRefs.current[3] = el} onKeyDown={onEnterNext(3)}>
+              {QUICK_UNITS.map(u => (
+                <option key={u} value={u}>{u.charAt(0).toUpperCase() + u.slice(1)}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="form-group">
+            <label className="form-label">Barcode (optional)</label>
+            <input className="input" value={barcode} ref={el => fieldRefs.current[4] = el} onKeyDown={onEnterNext(4)}
+              onChange={e => setBarcode(e.target.value)} placeholder="Scan or type barcode" />
+          </div>
+
+          <p style={{ fontSize: '11px', color: '#9ca3af', margin: '0 0 4px' }}>
+            Saved to stock under the "QUICK ADDED" category with 100 in stock.
+          </p>
+
+          {error && <div className="alert alert-error" style={{ whiteSpace: 'pre-line' }}>{error}</div>}
+        </div>
+        <div className="modal-footer">
+          <button className="btn btn-outline" onClick={onClose}>Cancel</button>
+          <button className="btn btn-primary" onClick={handleAdd} disabled={saving}>
+            {saving ? 'Adding...' : '➕ Add'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function OrderModal({ cart, grandTotal, totalDiscount, isWholesale, createdBy, onClose, onSuccess }) {
   const slNowForInput = () => {
     const sl = new Date(Date.now() + 5.5 * 60 * 60 * 1000)

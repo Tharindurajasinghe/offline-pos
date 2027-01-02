@@ -13,6 +13,16 @@ const PRINT = {
   bodyText:     14,
   totalsText:   16,
   thankYou:     16,
+
+  // ── SINGLE-PAGE LONG BILL (OFF by default) ──
+  // 0  = OFF. The bill prints at its normal size; the page length is whatever
+  //      the printer driver's paper size is (original behaviour).
+  // >0 = ON.  Before printing, the page is set to the bill's exact height
+  //      (capped at this many mm) so a long bill is ONE page / ONE cut.
+  //      Only turn this on if the printer driver is set to a long roll paper
+  //      size, otherwise the driver shrinks the whole bill to fit its own
+  //      paper length and the text gets small. Example: 3000
+  fitSinglePageMaxMm: 0,
 }
 
 // ── BILL LANGUAGE ── all printed labels in English or Sinhala.
@@ -115,14 +125,15 @@ function printBill80(billData, settings, cart, customerName, grandTotal, totalDi
     <!DOCTYPE html><html><head>
     <meta charset="utf-8"/>
     <title>Bill ${esc(billData.billNumber)}</title>
-    <!-- ── SINGLE-PAGE RECEIPT ──────────────────────────────────────────────
-         Chromium ignores "size: 80mm auto" and falls back to the driver's page
-         length, so a long bill gets chopped into 2-3 pages and a thermal
-         printer auto-cuts at every one of them. Instead the real rendered
-         height is measured just before printing (fitThermalPage below) and
-         written into this <style> tag, so the page is exactly as tall as the
-         bill and there is only ever ONE page / ONE cut.
-         Nothing about the bill contents changes. -->
+    <!-- ── ONE-PAGE RECEIPT ─────────────────────────────────────────────────
+         Chromium does NOT honour "size: 80mm auto" — it falls back to the
+         printer driver's page length, so a long bill gets chopped into 2-3
+         pages and the thermal printer auto-cuts at every one of them.
+         Fix: just before printing, fitThermalPage() (script at the end of the
+         body) measures the real rendered height and rewrites the rule below as
+         "size: 80mm <measured>mm", so the page is exactly as tall as the bill
+         and there is only ever ONE page and ONE cut.
+         No font size, no layout, no bill content is touched. -->
     <style id="page-size">@page { size: ${PRINT.paperWidth} auto; margin: 0; }</style>
     <style>
       html, body { width: 100%; margin: 0; padding: 0; }
@@ -161,7 +172,7 @@ function printBill80(billData, settings, cart, customerName, grandTotal, totalDi
       .ret-head { text-align: center; font-size: ${PRINT.shopInfo}px; border: 2px solid #000; padding: 4px; margin: 6px 0; letter-spacing: 1px; }
       .count { text-align: left; font-size: ${PRINT.shopInfo}px; margin-top: 8px; }
       .feed { height: ${PRINT.feedBottom}px; }
-      /* never let a row / totals line be split across a cut */
+      /* belt-and-braces: never let a row or a totals line be split by a cut */
       tr, td, .kv, .saved, .ws-label, .ret-head, .count, .thanks, .powered, .feed {
         page-break-inside: avoid; break-inside: avoid;
       }
@@ -233,15 +244,18 @@ function printBill80(billData, settings, cart, customerName, grandTotal, totalDi
     <div class="feed">&nbsp;</div>
 
     <script>
-      // Measure the finished receipt and turn it into a single page whose
-      // height is exactly the content height, so the printer cuts only once.
+      // (Only active when PRINT.fitSinglePageMaxMm > 0.) Measure the finished
+      // receipt and turn it into ONE page whose height is exactly the content
+      // height, so the printer cuts only once.
       window.fitThermalPage = function () {
+        var MAX_MM = ${PRINT.fitSinglePageMaxMm};
+        if (!(MAX_MM > 0)) return;   // feature OFF: leave the page exactly as designed
         try {
           var PX_PER_MM = 96 / 25.4; // CSS px per mm
           var b = document.body, d = document.documentElement;
-          // Lay the page out at the REAL paper width first. The preview window
-          // is wider than 80mm, so text wraps differently there and the height
-          // would come out too small (= an extra page at the printer).
+          // Lay out at the REAL paper width first. The preview window is wider
+          // than 80mm, so text wraps differently there and the measured height
+          // would come out too short — which is an extra page at the printer.
           d.style.width = '${PRINT.paperWidth}';
           b.style.width = '${PRINT.paperWidth}';
           void b.offsetHeight; // force reflow
@@ -252,6 +266,7 @@ function printBill80(billData, settings, cart, customerName, grandTotal, totalDi
           );
           var mm = Math.ceil(px / PX_PER_MM) + 2; // +2mm rounding safety
           if (!isFinite(mm) || mm < 40) mm = 200; // sane fallback
+          if (mm > MAX_MM) mm = MAX_MM;           // never ask for more than the cap
           document.getElementById('page-size').textContent =
             '@page { size: ${PRINT.paperWidth} ' + mm + 'mm; margin: 0; }';
         } catch (e) {}
@@ -398,7 +413,7 @@ function openAndPrint(html, features) {
   win.focus()
   win.onafterprint = () => win.close()
 
-  // Wait until the document (and the logo image, which changes the height) is
+  // Wait until the document (and the logo image, which changes the height) has
   // actually laid out, THEN lock the page to the measured height, THEN print.
   const ready = () => {
     try {
@@ -416,7 +431,7 @@ function openAndPrint(html, features) {
       if (win.closed) return
       if (typeof win.fitThermalPage === 'function') win.fitThermalPage()
     } catch (_) {}
-    // let the new @page rule relayout before asking for the print dialog
+    // let the new @page rule relayout before opening the print dialog
     setTimeout(() => { try { if (!win.closed) win.print() } catch (_) {} }, 150)
   }
 

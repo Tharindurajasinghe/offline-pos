@@ -31,6 +31,8 @@ class ProductIPC {
     ipcMain.handle('product:getNextBarcodes', (_, count) => ProductIPC.getNextBarcodes(db, count))
     ipcMain.handle('product:lookupBarcode', (_, barcode) => ProductIPC.lookupBarcode(db, barcode))
     ipcMain.handle('product:purgeBarcode', (_, barcode) => ProductIPC.purgeBarcode(db, barcode))
+    // ── QUICK ADD ── create a one-off product from the billing screen
+    ipcMain.handle('product:quickAdd', (_, data) => ProductIPC.quickAdd(db, data))
     ipcMain.handle('product:getExpiry', (_, variantId) => ProductIPC.getExpiry(db, variantId))
     ipcMain.handle('product:addExpiry', (_, data) => ProductIPC.addExpiry(db, data))
     ipcMain.handle('product:updateExpiry', (_, data) => ProductIPC.updateExpiry(db, data))
@@ -337,6 +339,89 @@ class ProductIPC {
       // reserving its codes). Rows are kept (inactive) so old bills still resolve.
       db.prepare('UPDATE variants SET is_active = 0, barcode = NULL WHERE product_id = ?').run(id)
       return { success: true }
+    } catch (err) {
+      return { success: false, message: err.message }
+    }
+  }
+
+  // ── QUICK ADD (billing screen) ──
+  // Creates a brand-new product on the spot for an item that is not in stock yet.
+  //   • category  : "QUICK ADDED" (created automatically the first time)
+  //   • product id: auto-generated, exactly like a normal product (via add())
+  //   • variant   : "Standard", stock 100
+  //   • barcode   : optional
+  // Returns the new variant in the same shape as search(), so the billing
+  // screen can put it straight into the qty panel / cart.
+  static quickAdd(db, { name, buyingPrice, sellingPrice, unit, barcode } = {}) {
+    try {
+      const productName = String(name || '').trim()
+      if (!productName) return { success: false, message: 'Product name is required' }
+
+      const buy = parseFloat(buyingPrice)
+      const sell = parseFloat(sellingPrice)
+      if (!isFinite(buy) || buy < 0) return { success: false, message: 'Enter a valid buying price' }
+      if (!isFinite(sell) || sell <= 0) return { success: false, message: 'Enter a valid selling price' }
+
+      const ALLOWED_UNITS = ['unit', 'items', 'kg', 'liter', 'meter', 'g', 'ml', 'pcs']
+      const u = String(unit || 'unit').trim().toLowerCase()
+      if (!ALLOWED_UNITS.includes(u)) return { success: false, message: 'Select a valid unit' }
+
+      const code = String(barcode || '').trim()
+      if (code) {
+        // Any variant row (live OR deleted) holding this barcode blocks it,
+        // because variants.barcode is UNIQUE. Give a clear message for both.
+        const holder = db.prepare(`
+          SELECT p.name AS product_name, v.name AS variant_name,
+                 (v.is_active = 1 AND p.is_active = 1) AS live
+          FROM variants v JOIN products p ON p.id = v.product_id
+          WHERE TRIM(v.barcode) = ?
+          LIMIT 1
+        `).get(code)
+        if (holder) {
+          return {
+            success: false,
+            message: holder.live
+              ? `Barcode ${code} already belongs to ${holder.product_name} - ${holder.variant_name}`
+              : `Barcode ${code} is stuck on a deleted product. Remove it in Admin > Barcode Cleanup first.`
+          }
+        }
+      }
+
+      // "QUICK ADDED" category — find it, or create it once.
+      let cat = db.prepare("SELECT id FROM categories WHERE UPPER(name) = 'QUICK ADDED'").get()
+      if (!cat) {
+        const r = db.prepare('INSERT INTO categories (name) VALUES (?)').run('QUICK ADDED')
+        cat = { id: r.lastInsertRowid }
+      }
+
+      // Reuse the normal add() so product-id generation and validation are identical.
+      const added = ProductIPC.add(db, {
+        name: productName,
+        categoryId: cat.id,
+        variants: [{
+          name: 'Standard',
+          unit: u,
+          stock: 100,
+          buyingPrice: buy,
+          sellingPrice: sell,
+          barcode: code || null
+        }]
+      })
+      if (!added.success) return added
+
+      const row = db.prepare(`
+        SELECT
+          p.id, p.product_code, p.name as product_name,
+          c.name as category_name,
+          v.id as variant_id, v.name as variant_name, v.unit,
+          v.stock, v.buying_price, v.selling_price, v.normal_price, v.wholesale_price, v.barcode
+        FROM products p
+        JOIN categories c ON p.category_id = c.id
+        JOIN variants v ON v.product_id = p.id
+        WHERE p.id = ? AND v.is_active = 1
+        LIMIT 1
+      `).get(added.productId)
+      return { success: true, data: row }
     } catch (err) {
       return { success: false, message: err.message }
     }
